@@ -5,11 +5,12 @@ from __future__ import annotations
 import json
 import os
 import sqlite3
-from datetime import date
+from datetime import date, datetime
 from pathlib import Path
-from typing import Any
+from typing import Annotated, Any
 from urllib.parse import urlsplit
 from uuid import UUID
+from zoneinfo import ZoneInfo
 
 from fastapi import FastAPI, Query, Request, Response
 from fastapi.exceptions import RequestValidationError
@@ -18,6 +19,7 @@ from starlette.middleware.base import RequestResponseEndpoint
 
 from .calculation import CalculationError
 from .demo import DemoConfig, DemoResetter, demo_enabled
+from .keys import find_key, load_keys, permits
 from .models import (
     ConfirmRequest,
     Day,
@@ -32,6 +34,7 @@ from .models import (
     RestorePreviewRequest,
     RestoreRequest,
     Settings,
+    Summary,
 )
 from .storage import DomainError, Store
 
@@ -74,6 +77,7 @@ def create_app(data_dir: Path | None = None, include_ai: bool = True) -> FastAPI
     for host in os.getenv("KCALLM_ALLOWED_HOSTS", "").split(","):
         if host.strip():
             allowed_hosts.add(hostname(host))
+    api_keys = load_keys(os.getenv("KCALLM_API_KEYS", ""))
     application = FastAPI(title="KcaLLM", version="0.1.0")
     application.state.store = store
     demo_config = DemoConfig.from_env(PROJECT_ROOT) if demo_enabled() else None
@@ -116,6 +120,9 @@ def create_app(data_dir: Path | None = None, include_ai: bool = True) -> FastAPI
                         }
                     },
                 )
+        denied = check_api_key(request)
+        if denied is not None:
+            return denied
         if resetter and request.url.path.startswith("/api/"):
             resetter.maybe_reset()
         response = await call_next(request)
@@ -124,6 +131,36 @@ def create_app(data_dir: Path | None = None, include_ai: bool = True) -> FastAPI
         if request.url.path.startswith("/api/"):
             response.headers["Cache-Control"] = "no-store"
         return response
+
+    def check_api_key(request: Request) -> JSONResponse | None:
+        """A presented key must be valid and allowed; requests without one pass unchanged."""
+        header = request.headers.get("authorization")
+        query_key = request.query_params.get("key")
+        if header is None and query_key is None:
+            return None
+        if header is not None:
+            scheme, _, token = header.partition(" ")
+            presented = token.strip() if scheme.lower() == "bearer" else ""
+        else:
+            presented = query_key or ""
+        key = find_key(api_keys, presented) if presented else None
+        if key is None:
+            return JSONResponse(
+                status_code=401,
+                content={"error": {"code": "invalid_api_key", "message": "Unknown API key."}},
+                headers={"WWW-Authenticate": "Bearer"},
+            )
+        if not permits(key, request.method, request.url.path, read_only=header is None):
+            return JSONResponse(
+                status_code=403,
+                content={
+                    "error": {
+                        "code": "api_key_forbidden",
+                        "message": "This API key cannot use this endpoint.",
+                    }
+                },
+            )
+        return None
 
     @application.exception_handler(DomainError)
     async def domain_error(_request: Request, exc: DomainError) -> JSONResponse:
@@ -195,6 +232,21 @@ def create_app(data_dir: Path | None = None, include_ai: bool = True) -> FastAPI
     @application.get("/api/diary", response_model=Day)
     def diary(date: date) -> Day:
         return store.day(date)
+
+    @application.get("/api/summary", response_model=Summary)
+    def summary(day: Annotated[date | None, Query(alias="date")] = None) -> Summary:
+        """Today's totals (in the configured timezone) for widgets and quick checks."""
+        current = store.settings()
+        when = day or datetime.now(ZoneInfo(current.timezone)).date()
+        result = store.day(when)
+        return Summary(
+            date=result.date,
+            entries=len(result.entries),
+            totals=result.totals,
+            goals=current.goals,
+            remaining=result.remaining,
+            incomplete=result.incomplete,
+        )
 
     @application.post("/api/diary/confirm", response_model=Day)
     def confirm(data: ConfirmRequest) -> Day:

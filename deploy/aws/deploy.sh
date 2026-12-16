@@ -11,6 +11,16 @@ aws sts get-caller-identity >/dev/null 2>&1 \
 aws ssm get-parameter --region "$REGION" --name /kcallm/demo/api-key >/dev/null 2>&1 \
   || { echo "Create the API key first: see deploy/aws/README.md"; exit 1; }
 
+# Back up the private database first, in case the deploy replaces the server.
+OLD_INSTANCE="$(jq -r '.KcaLLMDemo.InstanceId // empty' cdk-outputs.json 2>/dev/null || true)"
+if [ -n "$OLD_INSTANCE" ]; then
+  BACKUP_ID="$(aws ssm send-command --region "$REGION" --instance-ids "$OLD_INSTANCE" \
+    --document-name AWS-RunShellScript --parameters '{"commands":["[ ! -x /opt/kcallm/backup.sh ] || /opt/kcallm/backup.sh"]}' \
+    --query Command.CommandId --output text)"
+  aws ssm wait command-executed --region "$REGION" --command-id "$BACKUP_ID" --instance-id "$OLD_INSTANCE" \
+    || { echo "Pre-deploy backup failed; not deploying."; exit 1; }
+fi
+
 npx --yes aws-cdk@2 deploy --require-approval never -c model="$MODEL" --outputs-file cdk-outputs.json
 INSTANCE="$(jq -r '.KcaLLMDemo.InstanceId' cdk-outputs.json)"
 

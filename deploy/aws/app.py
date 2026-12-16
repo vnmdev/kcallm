@@ -133,8 +133,10 @@ class KcaLLMDemo(Stack):
             vpc=vpc,
             vpc_subnets=ec2.SubnetSelection(subnet_type=ec2.SubnetType.PUBLIC),
             instance_type=ec2.InstanceType(instance_type),
+            # Cached in cdk.context.json: a new AMI release must never replace the server
+            # (and its database disk) as a side effect of an ordinary deploy.
             machine_image=ec2.MachineImage.latest_amazon_linux2023(
-                cpu_type=ec2.AmazonLinuxCpuType.ARM_64
+                cpu_type=ec2.AmazonLinuxCpuType.ARM_64, cached_in_context=True
             ),
             security_group=web,
             role=role,

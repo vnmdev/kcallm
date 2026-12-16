@@ -62,8 +62,12 @@ if [ "$private_ready" = 1 ]; then
   chown 1000:100 /opt/kcallm/app-data /opt/kcallm/app-private
   chmod 700 /opt/kcallm/app-private /opt/kcallm/oauth2
 
+  # Optional machine access: SHA-256 digests of API keys (scripts/new-api-key.sh), never keys.
+  API_KEYS=""
+  has_param /kcallm/private/api-keys && API_KEYS="$(param /kcallm/private/api-keys)"
   run_app app-private /opt/kcallm/app-data /opt/kcallm/app-private "$PRIVATE_DOMAIN" \
-    -e KCALLM_OPENROUTER_API_KEY="$(param /kcallm/private/api-key --with-decryption)"
+    -e KCALLM_OPENROUTER_API_KEY="$(param /kcallm/private/api-key --with-decryption)" \
+    -e KCALLM_API_KEYS="$API_KEYS"
 
   # The cookie secret is generated once on the server and never leaves it.
   [ -f /opt/kcallm/oauth2/cookie-secret ] || head -c 32 /dev/urandom | base64 | tr -- '+/' '-_' | tr -d '\n' > /opt/kcallm/oauth2/cookie-secret
@@ -93,7 +97,31 @@ if [ "$private_ready" = 1 ]; then
     --cookie-expire=168h \
     --skip-provider-button=true >/dev/null
 
-  CADDYFILE+="$(printf '\n%s {\n\tencode zstd gzip\n\treverse_proxy oauth2-proxy:4180\n}\n' "$PRIVATE_DOMAIN")"
+  # API requests that carry a key (assistants: Authorization header; widgets: ?key= on the
+  # summary) go straight to the app, which rejects any key it does not know. Everything
+  # else needs Google sign-in through oauth2-proxy.
+  CADDYFILE+="
+$PRIVATE_DOMAIN {
+	encode zstd gzip
+	@agent {
+		path /api/*
+		header Authorization *
+	}
+	@widget {
+		path /api/summary
+		query key=*
+	}
+	handle @agent {
+		reverse_proxy app-private:8000
+	}
+	handle @widget {
+		reverse_proxy app-private:8000
+	}
+	handle {
+		reverse_proxy oauth2-proxy:4180
+	}
+}
+"
 
   # Nightly consistent SQLite backup to S3 (kept 60 days by a bucket lifecycle rule).
   BUCKET="$(param /kcallm/private/backup-bucket)"

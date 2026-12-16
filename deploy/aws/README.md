@@ -53,6 +53,12 @@ read -rs KEY && put /kcallm/private/api-key SecureString "$KEY" && unset KEY    
 read -r  EML && put /kcallm/private/allowed-emails String "$EML" && unset EML    # comma-separated
 ```
 
+Optional machine access for assistants (MCP) and widgets: create keys locally with `scripts/new-api-key.sh <name> <read|write>`, then store only their digest entries (comma-separated). They are not secrets, so a plain String is fine:
+
+```sh
+aws ssm put-parameter --region eu-north-1 --name /kcallm/private/api-keys --type String --overwrite --value "claude:write:<digest>,widget:read:<digest>"
+```
+
 ```sh
 deploy/aws/deploy.sh <provider/model-id>  # demo model, e.g. a vision model with structured output
 ```

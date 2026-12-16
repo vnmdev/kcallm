@@ -241,6 +241,17 @@ class Day(Record):
     remaining: RemainingTargets = Field(default_factory=RemainingTargets)
 
 
+class Summary(Record):
+    """Compact day view for widgets: totals, goals and what is left."""
+
+    date: date
+    entries: int
+    totals: Nutrients
+    goals: Nutrients
+    remaining: RemainingTargets
+    incomplete: list[str]
+
+
 class Settings(Record):
     revision: Revision = 1
     timezone: str = "Europe/London"
