@@ -11,6 +11,7 @@ from kcallm.keys import digest, load_keys
 
 WRITE_KEY = "write-key-for-tests-only"
 READ_KEY = "read-key-for-tests-only"
+SUMMARY_KEY = "summary-key-for-tests-only"
 DAY = "2026-12-17"
 
 
@@ -19,7 +20,9 @@ def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> TestClient:
     monkeypatch.setenv("KCALLM_PRIVATE_DIR", str(tmp_path / "private"))
     monkeypatch.setenv("KCALLM_ALLOWED_HOSTS", "testserver")
     monkeypatch.setenv(
-        "KCALLM_API_KEYS", f"claude:write:{digest(WRITE_KEY)},widget:read:{digest(READ_KEY)}"
+        "KCALLM_API_KEYS",
+        f"claude:write:{digest(WRITE_KEY)},reader:read:{digest(READ_KEY)},"
+        f"widget:summary:{digest(SUMMARY_KEY)}",
     )
     return TestClient(create_app(tmp_path, include_ai=False))
 
@@ -68,12 +71,32 @@ def test_write_key_cannot_reach_whole_database_or_ai_settings(client: TestClient
         assert response.status_code == 403, (method, path)
 
 
-def test_read_key_and_query_key_are_read_only(client: TestClient) -> None:
+def test_read_key_is_read_only(client: TestClient) -> None:
     assert client.get("/api/foods", headers=bearer(READ_KEY)).status_code == 200
     assert client.post("/api/foods", json=FOOD, headers=bearer(READ_KEY)).status_code == 403
-    # A write key in the query string is still read-only.
-    assert client.post("/api/foods", json=FOOD, params={"key": WRITE_KEY}).status_code == 403
-    assert client.get("/api/summary", params={"key": READ_KEY}).status_code == 200
+
+
+def test_summary_key_only_reads_the_summary(client: TestClient) -> None:
+    assert client.get("/api/summary", headers=bearer(SUMMARY_KEY)).status_code == 200
+    assert client.get("/api/summary", params={"key": SUMMARY_KEY}).status_code == 200
+    for method, path in (
+        ("GET", "/api/foods"),
+        ("GET", "/api/diary"),
+        ("GET", "/api/settings"),
+        ("POST", "/api/foods"),
+        ("POST", "/api/summary"),
+    ):
+        for auth in ({"headers": bearer(SUMMARY_KEY)}, {"params": {"key": SUMMARY_KEY}}):
+            response = client.request(method, path, json=FOOD, **auth)
+            assert response.status_code == 403, (method, path, auth)
+
+
+def test_query_key_only_reads_the_summary_whatever_its_scope(client: TestClient) -> None:
+    # Query strings leak into logs and history, so any key there is summary-only.
+    for key in (READ_KEY, WRITE_KEY):
+        assert client.get("/api/summary", params={"key": key}).status_code == 200
+        assert client.get("/api/foods", params={"key": key}).status_code == 403
+        assert client.post("/api/foods", json=FOOD, params={"key": key}).status_code == 403
 
 
 def test_summary_reports_totals_goals_and_remaining(client: TestClient) -> None:
@@ -86,7 +109,7 @@ def test_summary_reports_totals_goals_and_remaining(client: TestClient) -> None:
     body = {"request_id": "6f1d9a4e-2222-4222-8333-944455556666", "date": DAY, "items": [line]}
     assert client.post("/api/diary/confirm", json=body).status_code == 200
 
-    summary = client.get("/api/summary", params={"date": DAY, "key": READ_KEY}).json()
+    summary = client.get("/api/summary", params={"date": DAY, "key": SUMMARY_KEY}).json()
     assert summary["date"] == DAY
     assert summary["entries"] == 1
     assert summary["totals"]["kcal"] == "375"

@@ -150,7 +150,7 @@ def create_app(data_dir: Path | None = None, include_ai: bool = True) -> FastAPI
                 content={"error": {"code": "invalid_api_key", "message": "Unknown API key."}},
                 headers={"WWW-Authenticate": "Bearer"},
             )
-        if not permits(key, request.method, request.url.path, read_only=header is None):
+        if not permits(key, request.method, request.url.path, in_query=header is None):
             return JSONResponse(
                 status_code=403,
                 content={

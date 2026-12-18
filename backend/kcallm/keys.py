@@ -6,13 +6,16 @@ every presented key must be valid here. Requests without a key are trusted as be
 because only the proxy (or a local client) can reach the app without one.
 
 The server is configured with SHA-256 digests only, never the keys themselves:
-KCALLM_API_KEYS="claude:write:<hex digest>,widget:read:<hex digest>". Generate keys with
+KCALLM_API_KEYS="claude:write:<hex digest>,widget:summary:<hex digest>". Generate keys with
 scripts/new-api-key.sh, which keeps the key on the client and prints the digest entry.
 
 - `write` keys may read and log food. They cannot restore backups, export everything or
   change AI provider settings.
-- `read` keys may only read. A key in the `?key=` query string (for widgets that cannot
-  send headers) is always treated as read-only.
+- `read` keys may only read.
+- `summary` keys may only read the daily summary (`GET /api/summary`), for phone widgets.
+- A key in the `?key=` query string (for widgets that cannot send headers) only ever reads
+  the summary, whatever its scope: query strings end up in logs and history far more easily
+  than headers.
 """
 
 from __future__ import annotations
@@ -22,7 +25,8 @@ import hmac
 import re
 from dataclasses import dataclass
 
-SCOPES = ("read", "write")
+SCOPES = ("summary", "read", "write")
+SUMMARY_PATH = "/api/summary"
 # Too broad for an assistant's key: they replace or reveal the whole database, or touch
 # provider credentials. These stay behind Google sign-in.
 KEY_BLOCKED_PATHS = ("/api/restore", "/api/export", "/api/ai")
@@ -53,7 +57,9 @@ def load_keys(raw: str) -> list[ApiKey]:
             or not re.fullmatch(r"[0-9a-f]{64}", hexdigest)
             or entry.count(":") != 2
         ):
-            raise ValueError("KCALLM_API_KEYS entries must look like name:read|write:<sha256 hex>.")
+            raise ValueError(
+                "KCALLM_API_KEYS entries must look like name:summary|read|write:<sha256 hex>."
+            )
         keys.append(ApiKey(name, scope, hexdigest))
     return keys
 
@@ -67,11 +73,13 @@ def find_key(keys: list[ApiKey], presented: str) -> ApiKey | None:
     return found
 
 
-def permits(key: ApiKey, method: str, path: str, *, read_only: bool) -> bool:
+def permits(key: ApiKey, method: str, path: str, *, in_query: bool) -> bool:
+    if in_query or key.scope == "summary":
+        return method in {"GET", "HEAD"} and path == SUMMARY_PATH
     if not path.startswith("/api/"):
         return False
     if any(path == blocked or path.startswith(blocked + "/") for blocked in KEY_BLOCKED_PATHS):
         return False
-    if read_only or key.scope == "read":
+    if key.scope == "read":
         return method in {"GET", "HEAD"}
     return True

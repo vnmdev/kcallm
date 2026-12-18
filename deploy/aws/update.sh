@@ -49,7 +49,18 @@ run_app app /opt/kcallm/data /opt/kcallm/private "$DEMO_DOMAIN" \
   -e KCALLM_DEMO_MODEL="$(param /kcallm/demo/model)" \
   -e KCALLM_LLAMA_BASE_URL="$(param /kcallm/demo/base-url)" \
   -e KCALLM_LLAMA_API_KEY="$(param /kcallm/demo/api-key --with-decryption)"
-CADDYFILE="$(printf '%s {\n\tencode zstd gzip\n\treverse_proxy app:8000\n}\n' "$DEMO_DOMAIN")"
+# No access log, but Caddy's error log (e.g. a 502 while a container restarts) records the
+# request URI, and widgets send their API key as ?key=. Log it as key=[redacted].
+CADDYFILE='{
+	log default {
+		format filter {
+			wrap json
+			request>uri regexp (?i)([?&]key=)[^&]* $1[redacted]
+		}
+	}
+}
+'
+CADDYFILE+="$(printf '%s {\n\tencode zstd gzip\n\treverse_proxy app:8000\n}\n' "$DEMO_DOMAIN")"
 
 # ---- Private app behind Google sign-in ---------------------------------------
 PRIVATE_PARAMS=(domain api-key google-client-id google-client-secret allowed-emails backup-bucket)
@@ -98,8 +109,9 @@ if [ "$private_ready" = 1 ]; then
     --skip-provider-button=true >/dev/null
 
   # API requests that carry a key (assistants: Authorization header; widgets: ?key= on the
-  # summary) go straight to the app, which rejects any key it does not know. Everything
-  # else needs Google sign-in through oauth2-proxy.
+  # summary) go straight to the app, which rejects any key it does not know. A ?key= on any
+  # other path is refused here, so oauth2-proxy (which logs full URLs) never sees it.
+  # Everything else needs Google sign-in through oauth2-proxy.
   CADDYFILE+="
 $PRIVATE_DOMAIN {
 	encode zstd gzip
@@ -116,6 +128,12 @@ $PRIVATE_DOMAIN {
 	}
 	handle @widget {
 		reverse_proxy app-private:8000
+	}
+	@key_elsewhere {
+		query key=*
+	}
+	handle @key_elsewhere {
+		respond \"A key in the URL can only read /api/summary.\" 403
 	}
 	handle {
 		reverse_proxy oauth2-proxy:4180
