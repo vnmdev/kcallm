@@ -77,3 +77,20 @@ npx aws-cdk@2 destroy                                       # remove everything 
 ```
 
 To restore a backup, download a `.sqlite3` file from the bucket, stop `app-private`, delete any `kcallm.sqlite3-wal` and `kcallm.sqlite3-shm` files in `/opt/kcallm/app-data/` (the database uses WAL mode), copy the backup over `kcallm.sqlite3` (owned by `1000:100`), and start the container again. Day to day, the app's own **Export** and **Restore** in Settings are simpler.
+
+## Automatic app releases
+
+GitHub Actions runs backend checks and Chromium workflows for pull requests and pushes to main. Only main can assume the AWS role. A successful main run builds the ARM image, pushes an immutable tag to the release repository, and requests the fixed Systems Manager command for this instance. The command requires a successful private backup and verifies the image and Docker health of both apps. The workflow also probes the demo over HTTPS.
+
+The release job cannot run arbitrary SSM shell commands. It has ECR access to the release repository, registry login, permission to invoke the release document on this server, and permission to read command results. Keep write access to main restricted. Code deployed from main runs with the app’s production access. The role trusts this repository’s immutable GitHub subject.
+
+Infrastructure changes, including changes to update.sh, still require a local CDK deployment with the pinned machine image and existing stack outputs. After initial provisioning or replacing the instance, refresh GitHub Actions variables from deploy/aws/cdk-outputs.json using these output names.
+
+| Repository variable | KcaLLMDemo output |
+| --- | --- |
+| RELEASE_ROLE | ReleaseRoleArn |
+| RELEASE_REPOSITORY | ReleaseRepository |
+| RELEASE_INSTANCE | InstanceId |
+| RELEASE_DOCUMENT | ReleaseDocument |
+
+Avoid concurrent manual deployments. To retry the current main revision, run **Test and deploy** on main. To roll back application code, revert the change on main and let checks run again. There is no automatic database restore. The release repository retains ten images. The CDK image parameter refers to the last infrastructure build, so use Docker on the server to identify the running app image.

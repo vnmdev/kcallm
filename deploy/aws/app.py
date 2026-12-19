@@ -21,6 +21,7 @@ from aws_cdk import aws_s3 as s3
 from aws_cdk import aws_s3_assets as s3_assets
 from aws_cdk import aws_ssm as ssm
 from constructs import Construct
+from releases import add_releases
 
 ROOT = Path(__file__).resolve().parents[2]
 PREFIX = "/kcallm/demo"
@@ -160,6 +161,8 @@ class KcaLLMDemo(Stack):
             self, "PublicIpAssociation", allocation_id=ip.attr_allocation_id,
             instance_id=server.instance_id,
         )
+
+        add_releases(self, server.instance_id, role)
 
         CfnOutput(self, "ElasticIp", value=ip.attr_public_ip)
         CfnOutput(self, "InstanceId", value=server.instance_id)

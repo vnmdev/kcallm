@@ -12,7 +12,7 @@ REGION="${1:?usage: update.sh <aws-region>}"
 param() { aws ssm get-parameter --region "$REGION" --name "$1" "${@:2}" --query Parameter.Value --output text; }
 has_param() { aws ssm get-parameter --region "$REGION" --name "$1" >/dev/null 2>&1; }
 
-IMAGE="$(param /kcallm/demo/image-uri)"
+IMAGE="${2:-$(param /kcallm/demo/image-uri)}"
 DEMO_DOMAIN="$(param /kcallm/demo/domain)"
 
 # A small swap file so image pulls and two app containers fit comfortably in 1 GB of RAM.

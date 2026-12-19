@@ -1,0 +1,88 @@
+name: Test and deploy
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Backend checks
+        run: |
+          pipx install uv==0.13.1
+          uv sync --frozen --python 3.13
+          uv run --frozen ruff check backend deploy/aws/releases.py
+          uv run --frozen mypy backend/kcallm
+          uv run --frozen pytest -q
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Build and test the interface
+        working-directory: frontend
+        run: |
+          npm ci
+          npm run build
+          npx playwright install --with-deps chromium
+          npm run test:ui -- workflows.spec.ts
+
+  deploy:
+    needs: checks
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 25
+    concurrency: kcallm-production
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      REPOSITORY: ${{ vars.RELEASE_REPOSITORY }}
+      INSTANCE: ${{ vars.RELEASE_INSTANCE }}
+      DOCUMENT: ${{ vars.RELEASE_DOCUMENT }}
+      TAG: ${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Build the ARM image
+        run: docker build -f deploy/Dockerfile -t "$REPOSITORY:$TAG" .
+      - uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6
+        with:
+          role-to-assume: ${{ vars.RELEASE_ROLE }}
+          aws-region: eu-north-1
+          role-session-name: kcallm-${{ github.run_id }}
+      - name: Publish and deploy the current main revision
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          head=$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)
+          if [[ "$head" != "$GITHUB_SHA" ]]; then
+            echo "A newer revision is on main. Skipping this release."
+            exit 0
+          fi
+          aws ecr get-login-password | docker login --username AWS --password-stdin "${REPOSITORY%%/*}"
+          docker push "$REPOSITORY:$TAG"
+          id=$(aws ssm send-command --document-name "$DOCUMENT" --instance-ids "$INSTANCE" \
+            --parameters "tag=$TAG" --timeout-seconds 120 --query Command.CommandId --output text)
+          for attempt in {1..75}; do
+            sleep 10
+            status=$(aws ssm get-command-invocation --command-id "$id" --instance-id "$INSTANCE" \
+              --query Status --output text)
+            echo "$status"
+            case "$status" in
+              Success) curl -fsS --retry 3 https://kcallm.vnmdev.com/api/health; exit 0 ;;
+              Pending|InProgress|Delayed) ;;
+              *) exit 1 ;;
+            esac
+          done
+          exit 1
