@@ -1,3 +1,4 @@
+import { DailyGoals } from "../components/DailyGoals";
 import { useEffect, useState } from "react";
 import { ImagePicker } from "../components/ImagePicker";
 import {
@@ -420,6 +421,7 @@ export default function Today({
               </span>
             )}
           </span>
+          <DailyGoals settings={settings} onRefresh={onRefresh} />
         </div>
       </section>
 

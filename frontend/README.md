@@ -48,3 +48,9 @@ Without both environment settings this test is skipped. Run it only against an e
 An uncertain save keeps its original request ID and body. Retrying cannot become a new operation. After a confirmed response the app fetches the current diary instead of rendering a potentially old receipt. Ambiguous model rows need explicit resolution or removal. An edit cannot adopt a newer entry revision silently. Unknown nutrient values display as a dash, never as zero. Photos remain in browser drafts until confirmed or cancelled; backend connectivity is still required for saves.
 
 Target remainders come from the backend's signed `Day.remaining` values. The client only formats them as remaining or over target; it does not subtract nutrient totals.
+
+## Daily goals
+
+Choose **Edit daily goals** under Today’s totals. Clearing a field removes that goal across all dates. Today and Settings share the eight fields in `src/components/DailyGoals.tsx` so they send the same decimal strings and nulls. The dialog keeps the settings revision from when it opened so a background refresh cannot silently overwrite a newer edit.
+
+Run `npm run test:ui -- workflows.spec.ts -g 'daily goals'` for the mocked mobile browser flow covering cancel, failure and retry, clearing, and reload. To explore revision handling in a disposable instance, open the editor in two tabs, save in one, then try saving the other. Check that the stale draft stays visible after the conflict.

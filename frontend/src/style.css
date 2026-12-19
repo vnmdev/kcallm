@@ -837,6 +837,8 @@ svg {
   padding: 13px 2px 24px;
 }
 .overview-meta .text-button {
+  flex-shrink: 0;
+  min-height: 36px;
   font-size: 9px;
   color: #8e9f7f;
   gap: 5px;

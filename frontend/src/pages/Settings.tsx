@@ -1,3 +1,4 @@
+import { GoalFields } from "../components/DailyGoals";
 import { useEffect, useRef, useState } from "react";
 import {
   ArrowDownToLine,
@@ -14,8 +15,6 @@ import {
 import { api, errorMessage, post, put } from "../api";
 import { Busy, Modal, Notice, SectionHeading } from "../components/ui";
 import {
-  nutrientKeys,
-  nutrientLabels,
   type AIModel,
   type AIStatus,
   type Provider,
@@ -247,36 +246,14 @@ export default function SettingsPage({
             eyebrow="OPTIONAL, ALWAYS YOUR CHOICE"
             title="Daily targets"
           />
-          <p className="section-copy">
-            Enter targets you already use, or leave them blank. KcaLLM records
-            your food without setting goals for you.
-          </p>
-          <div className="nutrient-inputs">
-            {nutrientKeys.map((key) => (
-              <label key={key}>
-                {nutrientLabels[key]}
-                <div className="unit-input">
-                  <input
-                    aria-label={`${nutrientLabels[key]} daily target`}
-                    inputMode="decimal"
-                    value={ordinary.goals[key] ?? ""}
-                    placeholder="Not set"
-                    onChange={(event) => {
-                      setSettingsDirty(true);
-                      setOrdinary((previous) => ({
-                        ...previous,
-                        goals: {
-                          ...previous.goals,
-                          [key]: event.target.value || null,
-                        },
-                      }));
-                    }}
-                  />
-                  <span>{key === "kcal" ? "kcal" : "g"}</span>
-                </div>
-              </label>
-            ))}
-          </div>
+          <GoalFields
+            goals={ordinary.goals}
+            disabled={busy === "settings"}
+            onChange={(goals) => {
+              setSettingsDirty(true);
+              setOrdinary({ ...ordinary, goals });
+            }}
+          />
           <div className="form-section compact-section">
             <label>
               Home timezone

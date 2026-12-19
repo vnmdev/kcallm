@@ -863,3 +863,60 @@ test("ranked food guesses retain scale weight and require explicit confirmation"
     page.getByRole("button", { name: "Preview nutrition", exact: true }),
   ).toBeEnabled();
 });
+
+test("daily goals can be changed and cleared from Today", async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 740 });
+  await standardAPI(page);
+  let settings = {
+    revision: 3,
+    timezone: "Europe/London",
+    goals: { ...empty, kcal: "1800", salt: "5" },
+  };
+  let fail = true;
+  await page.route("**/api/settings", async (route) => {
+    if (route.request().method() === "PUT") {
+      if (fail) {
+        fail = false;
+        return json(route, { detail: "Please retry" }, 503);
+      }
+      const body = route.request().postDataJSON();
+      expect(body).toEqual({
+        ...settings,
+        goals: {
+          ...settings.goals,
+          kcal: "2100",
+          protein: "120.5",
+          salt: null,
+        },
+      });
+      settings = { ...body, revision: 4 };
+    }
+    await json(route, settings);
+  });
+  await page.goto("/");
+  const edit = page.getByRole("button", { name: "Edit daily goals" });
+  const calories = page.getByLabel("Calories daily target");
+  await edit.click();
+  await calories.fill("1900");
+  await page.getByRole("button", { name: "Cancel" }).click();
+  await edit.click();
+  await expect(calories).toHaveValue("1800");
+  await calories.fill("2100");
+  await page.getByLabel("Protein daily target").fill("120.5");
+  await page.getByLabel("Salt daily target").clear();
+  const dialog = page.getByRole("dialog");
+  expect(await dialog.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(
+    true,
+  );
+  const save = page.getByRole("button", { name: "Save goals" });
+  await save.click();
+  await expect(dialog.getByRole("alert")).toBeVisible();
+  await expect(calories).toHaveValue("2100");
+  await save.click();
+  await expect(dialog).toBeHidden();
+  await expect(page.getByText("of 2,100 kcal target")).toBeVisible();
+  await page.reload();
+  await expect(page.getByText("of 120.5 g target")).toBeVisible();
+  await edit.click();
+  await expect(page.getByLabel("Salt daily target")).toHaveValue("");
+});
