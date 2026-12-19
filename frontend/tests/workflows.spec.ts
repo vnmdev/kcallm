@@ -868,12 +868,17 @@ test("daily goals can be changed and cleared from Today", async ({ page }) => {
   await page.setViewportSize({ width: 360, height: 740 });
   await standardAPI(page);
   let settings = {
+    effective_from: "2026-11-13",
+    directions: {
+      ...Object.fromEntries(Object.keys(empty).map((k) => [k, "max"])),
+      protein: "min",
+    },
     revision: 3,
     timezone: "Europe/London",
     goals: { ...empty, kcal: "1800", salt: "5" },
   };
   let fail = true;
-  await page.route("**/api/settings", async (route) => {
+  await page.route("**/api/settings*", async (route) => {
     if (route.request().method() === "PUT") {
       if (fail) {
         fail = false;
@@ -882,6 +887,7 @@ test("daily goals can be changed and cleared from Today", async ({ page }) => {
       const body = route.request().postDataJSON();
       expect(body).toEqual({
         ...settings,
+        directions: { ...settings.directions, fat: "min" },
         goals: {
           ...settings.goals,
           kcal: "2100",
@@ -901,6 +907,8 @@ test("daily goals can be changed and cleared from Today", async ({ page }) => {
   await page.getByRole("button", { name: "Cancel" }).click();
   await edit.click();
   await expect(calories).toHaveValue("1800");
+  await expect(page.getByText("2026-11-13", { exact: true })).toBeVisible();
+  await page.getByLabel("Fat goal direction").selectOption("min");
   await calories.fill("2100");
   await page.getByLabel("Protein daily target").fill("120.5");
   await page.getByLabel("Salt daily target").clear();
@@ -919,4 +927,40 @@ test("daily goals can be changed and cleared from Today", async ({ page }) => {
   await expect(page.getByText("of 120.5 g target")).toBeVisible();
   await edit.click();
   await expect(page.getByLabel("Salt daily target")).toHaveValue("");
+});
+
+test("dated goals show incomplete bounds and extra nutrients", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 360, height: 740 });
+  await standardAPI(page);
+  await page.route("**/api/diary?*", async (route) => {
+    const date = new URL(route.request().url()).searchParams.get("date")!;
+    return json(route, {
+      ...day(date),
+      goals: { ...empty, fat: "10", fibre: "9", salt: "1.2", protein: "12" },
+      directions: { fat: "min", fibre: "min", salt: "max", protein: "min" },
+      totals: { ...empty, fat: "11", fibre: "6.5", salt: "1.3", protein: "11" },
+      incomplete: ["fibre", "salt", "protein"],
+      progress: {
+        fat: { status: "met", amount: "0", incomplete: false },
+        fibre: { status: "short_by", amount: "2.5", incomplete: true },
+        salt: { status: "over_by", amount: "0.1", incomplete: true },
+        protein: { status: "short_by", amount: "1", incomplete: true },
+      },
+    });
+  });
+  await page.goto("/");
+  for (const text of [
+    "Minimum met",
+    "Short by up to 2.5 g",
+    "Over by at least 0.1 g",
+    "Short by up to 1 g",
+  ])
+    await expect(page.getByText(text, { exact: true })).toBeVisible();
+  expect(
+    await page.evaluate(
+      () => document.documentElement.scrollWidth <= window.innerWidth,
+    ),
+  ).toBe(true);
 });

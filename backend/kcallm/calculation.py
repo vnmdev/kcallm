@@ -7,7 +7,17 @@ from decimal import Decimal, DecimalException, localcontext
 
 from pydantic import ValidationError
 
-from .models import METRIC_UNITS, NUTRIENT_NAMES, Food, Nutrients, RemainingTargets, Serving
+from .models import (
+    METRIC_UNITS,
+    NUTRIENT_NAMES,
+    Food,
+    GoalReport,
+    Nutrients,
+    Progress,
+    RemainingTargets,
+    Serving,
+    Settings,
+)
 
 
 class CalculationError(ValueError):
@@ -95,17 +105,37 @@ def totals(rows: Iterable[Nutrients]) -> tuple[Nutrients, list[str]]:
         raise CalculationError("These totals exceed the supported numeric range.") from exc
 
 
-def remaining_targets(
-    goals: Nutrients, consumed: Nutrients, incomplete: list[str]
-) -> RemainingTargets:
+def goal_report(settings: Settings, consumed: Nutrients, incomplete: list[str]) -> GoalReport:
+    """Known intake is a lower bound. Never present an unknown total as zero."""
     values: dict[str, Decimal | None] = {}
+    progress: dict[str, Progress] = {}
     with localcontext() as context:
-        context.prec = 64
+        context.prec = 180
         for name in NUTRIENT_NAMES:
-            target, total = getattr(goals, name), getattr(consumed, name)
-            values[name] = (
-                target - total
-                if target is not None and total is not None and name not in incomplete
-                else None
-            )
-    return RemainingTargets(**values)
+            target, total = getattr(settings.goals, name), getattr(consumed, name)
+            if target is None:
+                continue
+            if total is None:
+                progress[name] = Progress(status="unknown", amount=None, incomplete=True)
+                continue
+            gap = target - total
+            values[name] = gap
+            partial = name in incomplete
+            if getattr(settings.directions, name) == "min":
+                progress[name] = Progress(
+                    status="short_by" if gap > 0 else "met",
+                    amount=max(gap, Decimal(0)),
+                    incomplete=partial,
+                )
+            else:
+                progress[name] = Progress(
+                    status="over_by" if gap < 0 else "remaining",
+                    amount=abs(gap),
+                    incomplete=partial,
+                )
+    return GoalReport(
+        goals=settings.goals,
+        directions=settings.directions,
+        remaining=RemainingTargets(**values),
+        progress=progress,
+    )

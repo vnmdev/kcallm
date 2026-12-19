@@ -24,7 +24,7 @@ import os
 import re
 from datetime import date, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 from uuid import uuid4
 from zoneinfo import ZoneInfo
 
@@ -52,6 +52,10 @@ INSTRUCTIONS = """KcaLLM is the user's food diary. Use it to log what they eat.
   call add_food only after they approve them. Unknown nutrients stay null, never 0.
 - Use saved units only (g, kg, ml, l, or a unit the food defines such as pack). Add a unit
   with add_unit once they confirm its weight.
+- To change goals call set_goals to preview, show old and new values, directions and start
+  date, then call confirm_goals only after explicit approval. Use the user's plan.
+- Incomplete totals are lower bounds. Shortfalls and available amounts can be smaller,
+  overages can be larger. Use progress for minimums and maximums.
 - Dates are ISO (YYYY-MM-DD); omit for today in the UK."""
 
 server = MCPServer("kcallm", instructions=INSTRUCTIONS)
@@ -164,9 +168,38 @@ async def get_day(date: str | None = None) -> dict[str, Any]:
             for e in day["entries"]
         ],
         "totals": day["totals"],
+        "goals": day["goals"],
+        "directions": day["directions"],
+        "progress": day["progress"],
         "remaining": day["remaining"],
         "incomplete": day["incomplete"],
     }
+
+
+class GoalChange(BaseModel, extra="forbid"):
+    value: str | None = Field(description="Decimal string in kcal or grams, null to clear")
+    direction: Literal["min", "max"]
+
+
+@server.tool()
+async def set_goals(
+    changes: dict[str, GoalChange], effective_from: str | None = None
+) -> dict[str, Any]:
+    """Preview daily goal changes from an ISO date (defaults to today in diary time).
+    Keys: kcal, protein, carbohydrates, fat, saturates, sugars, fibre, salt. Omit unchanged
+    goals. Show old and new values and directions, then wait for yes before confirm_goals.
+    This tool never changes active goals."""
+    body = {"changes": {name: goal.model_dump() for name, goal in changes.items()},
+            "effective_from": check_date(effective_from) if effective_from else None}
+    result = await api("POST", "/goals/preview", json=body)
+    return {**result, "next": "Show the changes and date. Only after yes call confirm_goals."}
+
+
+@server.tool(annotations=ToolAnnotations(idempotent_hint=True))
+async def confirm_goals(preview_id: str) -> dict[str, Any]:
+    """Save exactly the approved set_goals preview. On conflict preview and ask again."""
+    result = await api("POST", "/goals/confirm", json={"preview_id": preview_id})
+    return {"saved": True, **result}
 
 
 class LogItem(BaseModel):
@@ -217,7 +250,11 @@ async def confirm_log(preview_id: str) -> dict[str, Any]:
         "batch": preview_id,
         "date": day["date"],
         "totals": day["totals"],
+        "goals": day["goals"],
+        "directions": day["directions"],
+        "progress": day["progress"],
         "remaining": day["remaining"],
+        "incomplete": day["incomplete"],
         "undo": "undo_log with this batch reverses the whole batch.",
     }
 

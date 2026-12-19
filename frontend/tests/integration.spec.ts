@@ -119,7 +119,25 @@ test("real backend: reviewed food, decimal preview, confirmation, historical edi
   const date = await page
     .getByRole("textbox", { name: "Diary date", exact: true })
     .inputValue();
+  await page.getByRole("button", { name: "Previous day" }).click();
+  await expect(page.getByText("of 2,000 kcal target")).toHaveCount(0);
+  await page.getByRole("button", { name: "Edit daily goals" }).click();
+  const previous = await page
+    .getByLabel("Diary date", { exact: true })
+    .inputValue();
+  const prior = await (
+    await request.get(`/api/settings?date=${previous}`)
+  ).json();
+  const goalDialog = page.getByRole("dialog");
+  await expect(goalDialog.getByLabel("Calories daily target")).toHaveValue("");
+  await goalDialog.getByLabel("Fibre daily target").fill("3.5");
+  await goalDialog.getByRole("button", { name: "Save goals" }).click();
+  await expect(page.getByText("Short by 3.5 g")).toBeVisible();
+  await page.getByRole("button", { name: "Next day" }).click();
+  await expect(page.getByText("of 2,000 kcal target")).toBeVisible();
+  await expect(page.getByText("Short by 3.5 g")).toBeVisible();
   await logPortion(page, foodId, "180");
+  await expect(page.getByText("Minimum met")).toBeVisible();
   const confirmed = await (await request.get(`/api/diary?date=${date}`)).json();
   expect(confirmed.entries).toHaveLength(1);
   expect(confirmed.totals.kcal).toBe("222.12");
@@ -214,8 +232,15 @@ test("real backend: reviewed food, decimal preview, confirmation, historical edi
     page.getByRole("cell", { name: new RegExp(foodName) }),
   ).toHaveCount(0);
   const currentSettings = await (await request.get("/api/settings")).json();
+  const restoredPrevious = await request.put("/api/settings", {
+    data: { ...prior, revision: currentSettings.revision },
+  });
+  expect(restoredPrevious.ok()).toBe(true);
   const restoredSettings = await request.put("/api/settings", {
-    data: { ...originalSettings, revision: currentSettings.revision },
+    data: {
+      ...originalSettings,
+      revision: (await restoredPrevious.json()).revision,
+    },
   });
   expect(restoredSettings.ok()).toBe(true);
   expect(browserErrors).toEqual([]);

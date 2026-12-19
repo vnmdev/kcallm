@@ -64,7 +64,7 @@ export default function App() {
       const results = await Promise.allSettled([
         api<Food[]>("/foods"),
         api<Day>(`/diary?date=${date}`),
-        api<Settings>("/settings"),
+        api<Settings>(`/settings?date=${date}`),
         api<AIStatus>("/ai/status"),
       ]);
       if (
@@ -122,6 +122,8 @@ export default function App() {
 
   function selectDate(next: string) {
     // Invalidate immediately, before React renders or the next effect starts.
+    if (next === selectedDate.current) return;
+    setSettings((previous) => ({ ...previous, revision: 0 }));
     selectedDate.current = next;
     refreshSequence.current += 1;
     setDate(next);

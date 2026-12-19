@@ -247,11 +247,11 @@ export default function SettingsPage({
             title="Daily targets"
           />
           <GoalFields
-            goals={ordinary.goals}
-            disabled={busy === "settings"}
-            onChange={(goals) => {
+            settings={ordinary}
+            disabled={!ordinary.revision || busy === "settings"}
+            onChange={(updated) => {
               setSettingsDirty(true);
-              setOrdinary({ ...ordinary, goals });
+              setOrdinary(updated);
             }}
           />
           <div className="form-section compact-section">
@@ -276,7 +276,7 @@ export default function SettingsPage({
           </div>
           <button
             className="button button-primary"
-            disabled={Boolean(busy) || !settingsDirty}
+            disabled={Boolean(busy) || !settingsDirty || !ordinary.revision}
             onClick={() => void saveOrdinary()}
           >
             {busy === "settings" ? (

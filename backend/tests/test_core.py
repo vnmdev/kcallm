@@ -597,13 +597,15 @@ def test_testserver_is_not_trusted_in_production_defaults(
     assert TestClient(app, base_url="http://localhost").get("/api/health").status_code == 200
 
 
-def test_remaining_targets_are_exact_signed_and_require_complete_totals(client: TestClient) -> None:
+def test_remaining_targets_are_exact_signed_with_partial_totals(client: TestClient) -> None:
     assert all(
         value is None for value in client.get(f"/api/diary?date={DAY}").json()["remaining"].values()
     )
     settings = client.get("/api/settings").json()
     goals = {"kcal": "2000", "protein": "150.5", "fibre": "30", "salt": "5"}
-    saved = client.put("/api/settings", json={**settings, "goals": goals}).json()
+    saved = client.put(
+        "/api/settings", json={**settings, "effective_from": DAY, "goals": goals}
+    ).json()
     empty = client.get(f"/api/diary?date={DAY}").json()["remaining"]
     assert {key: empty[key] for key in goals} == goals
     assert empty["fat"] is None
@@ -618,7 +620,13 @@ def test_remaining_targets_are_exact_signed_and_require_complete_totals(client: 
     partial = add(client, name="Unknown protein", nutrients={"kcal": "0", "salt": "0"})
     _, mixed = log(client, partial, "100", "g")
     assert mixed["totals"]["protein"] == "4.5"
-    assert mixed["remaining"]["protein"] is None
+    assert mixed["remaining"]["protein"] == "146"
+    assert mixed["progress"]["protein"] == {
+        "status": "short_by",
+        "amount": "146",
+        "incomplete": True,
+    }
+    assert mixed["progress"]["fibre"]["status"] == "unknown"
     assert (
         client.put(
             "/api/settings", json={**saved, "goals": {"kcal": "100", "salt": "0"}}
@@ -633,7 +641,7 @@ def test_remaining_targets_are_exact_signed_and_require_complete_totals(client: 
 
 def test_backup_and_receipts_without_remaining_still_restore(client: TestClient) -> None:
     settings = client.get("/api/settings").json()
-    client.put("/api/settings", json={**settings, "goals": {"kcal": "200"}})
+    client.put("/api/settings", json={**settings, "effective_from": DAY, "goals": {"kcal": "200"}})
     item = add(client)
     body, _ = log(client, item)
     backup = client.get("/api/export").json()
@@ -645,3 +653,101 @@ def test_backup_and_receipts_without_remaining_still_restore(client: TestClient)
     assert retry.status_code == 200
     assert len(retry.json()["entries"]) == 1
     assert all(value is None for value in retry.json()["remaining"].values())
+
+
+def test_dated_goals_and_preview_confirmation(client: TestClient) -> None:
+    def settings(when: str) -> dict[str, Any]:
+        return client.get("/api/settings", params={"date": when}).json()
+
+    def preview(when: str, key: str, value: str | None, direction: str) -> dict[str, Any]:
+        response = client.post(
+            "/api/goals/preview",
+            json={
+                "effective_from": when,
+                "changes": {key: {"value": value, "direction": direction}},
+            },
+        )
+        assert response.status_code == 200, response.text
+        return response.json()
+
+    def confirm(review: dict[str, Any]) -> dict[str, Any]:
+        response = client.post("/api/goals/confirm", json={"preview_id": review["preview_id"]})
+        assert response.status_code == 200, response.text
+        return response.json()
+
+    first = preview(DAY, "kcal", "100", "max")
+    assert first["old"]["kcal"]["value"] is None
+    assert settings(DAY)["goals"]["kcal"] is None
+    assert client.post("/api/goals/confirm", json=first).status_code == 422
+    stale = preview(DAY, "fat", "10", "min")
+    saved = confirm(first)
+    assert confirm(first) == saved
+    assert (
+        client.post("/api/goals/confirm", json={"preview_id": stale["preview_id"]}).status_code
+        == 409
+    )
+    assert client.post("/api/goals/confirm", json={"preview_id": str(uuid4())}).status_code == 404
+    assert client.put("/api/settings", json={"goals": {}}).status_code == 422
+    later = preview("2026-11-16", "kcal", "200", "max")
+    assert later["old"]["kcal"]["value"] == "100"
+    confirm(later)
+    confirm(preview("2026-11-14", "fat", "5", "max"))
+    assert settings("2026-11-12")["goals"]["kcal"] is None
+    assert settings("2026-11-15")["goals"]["kcal"] == "100"
+    assert settings("2026-11-16")["goals"]["kcal"] == "200"
+    assert settings("2026-11-16")["goals"]["fat"] == "5"
+    assert settings("2026-11-16")["directions"]["fat"] == "max"
+    confirm(preview("2026-11-17", "fat", None, "min"))
+    assert settings("2026-11-17")["goals"]["fat"] is None
+    _, day = log(client, add(client))
+    summary = client.get(f"/api/summary?date={DAY}").json()
+    assert day["goals"] == summary["goals"]
+    assert summary["progress"]["kcal"] == {
+        "status": "over_by",
+        "amount": "92.6",
+        "incomplete": False,
+    }
+    backup = client.get("/api/export").json()
+    assert client.post("/api/restore", json={"replace": True, "data": backup}).status_code == 200
+    assert settings(DAY)["goals"]["kcal"] == "100"
+    assert settings("2026-11-16")["goals"]["kcal"] == "200"
+    assert (
+        client.post("/api/goals/confirm", json={"preview_id": first["preview_id"]}).status_code
+        == 404
+    )
+
+
+def test_legacy_baseline_and_partial_min_max(client: TestClient) -> None:
+    backup = client.get("/api/export").json()
+    backup["settings"] = {
+        "revision": 1,
+        "timezone": "Europe/London",
+        "goals": {"fat": "3", "salt": "0.4", "fibre": "4"},
+    }
+    assert client.post("/api/restore", json={"replace": True, "data": backup}).status_code == 200
+    current = client.get("/api/settings?date=2026-11-14").json()
+    current["goals"]["fat"] = "9"
+    assert client.put("/api/settings", json=current).status_code == 200
+    log(
+        client,
+        add(client, nutrients={"kcal": "1", "fat": "4", "salt": "0.5", "fibre": "1.75"}),
+        "100",
+        "g",
+    )
+    _, day = log(client, add(client, nutrients={"kcal": "2"}))
+    assert day["goals"]["fat"] == "3"
+    assert day["progress"]["fat"] == {"status": "met", "amount": "0", "incomplete": True}
+    assert day["progress"]["salt"] == {"status": "over_by", "amount": "0.1", "incomplete": True}
+    assert day["progress"]["fibre"] == {"status": "short_by", "amount": "2.25", "incomplete": True}
+    assert day["remaining"]["salt"] == "-0.1"
+
+
+def test_concurrent_goal_writers_cannot_overwrite(client: TestClient) -> None:
+    initial = client.get("/api/settings").json()
+
+    def save(amount: str) -> int:
+        return client.put("/api/settings", json={**initial, "goals": {"fat": amount}}).status_code
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        assert sorted(pool.map(save, ["1", "2"])) == [200, 409]
+    assert client.get("/api/settings").json()["revision"] == initial["revision"] + 1

@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from datetime import date
 from decimal import Decimal, InvalidOperation
-from typing import Annotated, Literal
+from typing import Annotated, Literal, get_args
 from uuid import UUID
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -21,7 +21,10 @@ from pydantic import (
     model_validator,
 )
 
-NUTRIENT_NAMES = ("kcal", "protein", "carbohydrates", "fat", "saturates", "sugars", "fibre", "salt")
+NutrientName = Literal[
+    "kcal", "protein", "carbohydrates", "fat", "saturates", "sugars", "fibre", "salt"
+]
+NUTRIENT_NAMES: tuple[NutrientName, ...] = get_args(NutrientName)
 METRIC_UNITS = {
     "g": ("mass", Decimal(1)),
     "kg": ("mass", Decimal(1000)),
@@ -232,23 +235,66 @@ class RemainingTargets(Record):
     salt: DecimalValue | None = None
 
 
-class Day(Record):
+Direction = Literal["min", "max"]
+
+
+class Directions(Record):
+    kcal: Direction = "max"
+    protein: Direction = "min"
+    carbohydrates: Direction = "max"
+    fat: Direction = "min"
+    saturates: Direction = "max"
+    sugars: Direction = "max"
+    fibre: Direction = "min"
+    salt: Direction = "max"
+
+
+class Goal(Record):
+    value: NonnegativeDecimal | None
+    direction: Direction
+
+
+class GoalPatch(Record):
+    effective_from: date | None = None
+    changes: dict[NutrientName, Goal] = Field(min_length=1)
+
+
+class GoalConfirmation(Record):
+    preview_id: UUID
+
+
+class GoalPreview(GoalConfirmation):
+    revision: Revision
+    effective_from: date
+    old: dict[NutrientName, Goal]
+    new: dict[NutrientName, Goal]
+
+
+class Progress(Record):
+    status: Literal["short_by", "met", "remaining", "over_by", "unknown"]
+    amount: NonnegativeDecimal | None
+    incomplete: bool
+
+
+class GoalReport(Record):
+    # Old confirmation receipts omit these derived fields.
+    goals: Nutrients = Field(default_factory=Nutrients)
+    directions: Directions = Field(default_factory=Directions)
+    remaining: RemainingTargets = Field(default_factory=RemainingTargets)
+    progress: dict[str, Progress] = Field(default_factory=dict)
+
+
+class Day(GoalReport):
     date: date
     entries: list[Entry]
     totals: Nutrients
     incomplete: list[str]
-    # Older confirmation receipts/backups omit this derived display field.
-    remaining: RemainingTargets = Field(default_factory=RemainingTargets)
 
 
-class Summary(Record):
-    """Compact day view for widgets: totals, goals and what is left."""
-
+class Summary(GoalReport):
     date: date
     entries: int
     totals: Nutrients
-    goals: Nutrients
-    remaining: RemainingTargets
     incomplete: list[str]
 
 
@@ -256,6 +302,8 @@ class Settings(Record):
     revision: Revision = 1
     timezone: str = "Europe/London"
     goals: Nutrients = Field(default_factory=Nutrients)
+    directions: Directions = Field(default_factory=Directions)
+    effective_from: date | None = None
 
     @field_validator("timezone")
     @classmethod
@@ -265,6 +313,33 @@ class Settings(Record):
         except (ZoneInfoNotFoundError, ValueError) as exc:
             raise ValueError("Use an IANA timezone, such as Europe/London.") from exc
         return value
+
+
+class SettingsUpdate(Settings):
+    revision: Revision
+    goals: Nutrients
+
+
+class StoredSettings(Settings):
+    # Pre-history settings form the baseline. Each date changes only the named nutrients.
+    history: dict[date, dict[NutrientName, Goal]] = Field(default_factory=dict)
+
+    def at(self, when: date) -> Settings:
+        goals = self.goals.model_copy()
+        directions = self.directions.model_copy()
+        for start in sorted(self.history):
+            if start > when:
+                break
+            for key, goal in self.history[start].items():
+                setattr(goals, key, goal.value)
+                setattr(directions, key, goal.direction)
+        return Settings(
+            revision=self.revision,
+            timezone=self.timezone,
+            goals=goals,
+            directions=directions,
+            effective_from=when,
+        )
 
 
 class Receipt(Record):
@@ -280,7 +355,7 @@ class ExportData(Record):
     exported_at: AwareDatetime
     foods: list[Food] = Field(max_length=100000)
     entries: list[StoredEntry] = Field(max_length=1000000)
-    settings: Settings
+    settings: StoredSettings
     receipts: list[Receipt] = Field(default_factory=list, max_length=1000000)
 
 

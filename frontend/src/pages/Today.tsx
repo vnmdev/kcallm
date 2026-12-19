@@ -20,8 +20,9 @@ import {
   foodUnits,
   newDraft,
   nutrientLabels,
+  nutrientKeys,
+  type Progress,
   numberText,
-  wholeNumberText,
   type AIStatus,
   type Day,
   type DraftLine,
@@ -35,6 +36,23 @@ import {
   providerLabels,
   type Settings,
 } from "../types";
+
+function progressText(progress: Progress, key: NutrientKey) {
+  const { status, amount, incomplete } = progress;
+  const value = `${numberText(amount)} ${key === "kcal" ? "kcal" : "g"}`;
+  switch (status) {
+    case "unknown":
+      return "No known intake";
+    case "met":
+      return "Minimum met";
+    case "short_by":
+      return incomplete ? `Short by up to ${value}` : `Short by ${value}`;
+    case "over_by":
+      return incomplete ? `Over by at least ${value}` : `Over by ${value}`;
+    case "remaining":
+      return incomplete ? `At most ${value} remaining` : `${value} remaining`;
+  }
+}
 
 type Props = {
   date: string;
@@ -351,7 +369,11 @@ export default function Today({
       (item.quantity && !item.unit),
   );
   const selectedManual = foods.find((food) => food.id === manualFood);
-  const metrics: NutrientKey[] = ["kcal", "protein", "carbohydrates", "fat"];
+  const goals = day.goals ?? settings.goals;
+  const metrics = nutrientKeys.filter(
+    (key, index) => index < 4 || goals[key] != null,
+  );
+  const directions = day.directions ?? settings.directions;
 
   return (
     <>
@@ -372,30 +394,37 @@ export default function Today({
                 <span>{key === "kcal" ? "kcal" : "grams"}</span>
               </div>
               <p className="metric-value" title={day.totals[key] ?? "Unknown"}>
-                {loading ? "—" : wholeNumberText(day.totals[key])}
+                {!loading &&
+                  day.incomplete.includes(key) &&
+                  day.totals[key] != null &&
+                  "≥"}
+                {loading ? "—" : numberText(day.totals[key])}
                 {day.incomplete.includes(key) && (
                   <sup title="Incomplete total">*</sup>
                 )}
               </p>
-              {settings.goals[key] ? (
+              {goals[key] ? (
                 <div className="metric-target">
-                  <meter
-                    min="0"
-                    max={settings.goals[key]!}
-                    value={day.totals[key] ?? "0"}
-                    aria-label={`${nutrientLabels[key]} target progress`}
-                  />
+                  {goals[key] !== "0" && day.totals[key] != null && (
+                    <meter
+                      min="0"
+                      max={goals[key]!}
+                      value={day.totals[key]!}
+                      aria-label={`${nutrientLabels[key]} target progress`}
+                    />
+                  )}
                   <span>
-                    of {numberText(settings.goals[key])}{" "}
-                    {key === "kcal" ? "kcal" : "g"} target
+                    of {numberText(goals[key])} {key === "kcal" ? "kcal" : "g"}{" "}
+                    target
                   </span>
-                  {day.remaining?.[key] != null && (
+                  {directions && (
+                    <span>
+                      {directions[key] === "min" ? "Minimum" : "Maximum"}
+                    </span>
+                  )}
+                  {day.progress?.[key] && (
                     <span className="remaining-value">
-                      {wholeNumberText(day.remaining[key]!.replace(/^-/, ""))}{" "}
-                      {key === "kcal" ? "kcal" : "g"}{" "}
-                      {day.remaining[key]!.startsWith("-")
-                        ? "over target"
-                        : "remaining"}
+                      {progressText(day.progress[key]!, key)}
                     </span>
                   )}
                 </div>

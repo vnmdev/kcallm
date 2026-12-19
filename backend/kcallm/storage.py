@@ -10,10 +10,12 @@ from contextlib import contextmanager
 from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
-from uuid import uuid4
+from uuid import UUID, uuid4
+from zoneinfo import ZoneInfo
 
-from .calculation import CalculationError, calculate, remaining_targets, resolve_serving, totals
+from .calculation import CalculationError, calculate, goal_report, resolve_serving, totals
 from .models import (
+    NUTRIENT_NAMES,
     ConfirmRequest,
     Day,
     Entry,
@@ -22,13 +24,19 @@ from .models import (
     Food,
     FoodInput,
     FoodUpdate,
+    Goal,
+    GoalPatch,
+    GoalPreview,
+    NutrientName,
     Nutrients,
     Preview,
     PreviewLine,
     PreviewRequest,
     Receipt,
     Settings,
+    SettingsUpdate,
     StoredEntry,
+    StoredSettings,
     decimal_string,
 )
 
@@ -80,6 +88,10 @@ class Store:
                     request_id TEXT PRIMARY KEY, fingerprint TEXT NOT NULL,
                     response TEXT NOT NULL, entry_ids TEXT NOT NULL,
                     undone INTEGER NOT NULL DEFAULT 0
+                );
+                CREATE TABLE IF NOT EXISTS goal_previews (
+                    id TEXT PRIMARY KEY, preview TEXT NOT NULL, result TEXT,
+                    created INTEGER NOT NULL DEFAULT (unixepoch())
                 );
                 CREATE TABLE IF NOT EXISTS settings (
                     singleton INTEGER PRIMARY KEY CHECK(singleton = 1), data TEXT NOT NULL
@@ -245,7 +257,7 @@ class Store:
             entries=entries,
             totals=summed,
             incomplete=incomplete,
-            remaining=remaining_targets(self._settings(connection).goals, summed, incomplete),
+            **goal_report(self._settings(connection).at(day), summed, incomplete).model_dump(),
         )
 
     def day(self, day: date) -> Day:
@@ -362,23 +374,99 @@ class Store:
             connection.execute("UPDATE receipts SET undone = 1 WHERE request_id = ?", (request_id,))
 
     @staticmethod
-    def _settings(connection: sqlite3.Connection) -> Settings:
+    def _settings(connection: sqlite3.Connection) -> StoredSettings:
         row = connection.execute("SELECT data FROM settings WHERE singleton = 1").fetchone()
-        return Settings.model_validate_json(row["data"])
+        return StoredSettings.model_validate_json(row["data"])
 
-    def settings(self) -> Settings:
+    @staticmethod
+    def _effective(settings: StoredSettings, when: date | None) -> Settings:
+        return settings.at(when or datetime.now(ZoneInfo(settings.timezone)).date())
+
+    def settings(self, when: date | None = None) -> Settings:
         with self.connection() as connection:
-            return self._settings(connection)
+            return self._effective(self._settings(connection), when)
 
-    def update_settings(self, data: Settings) -> Settings:
+    @staticmethod
+    def _save_goals(
+        connection: sqlite3.Connection,
+        stored: StoredSettings,
+        when: date,
+        changes: dict[NutrientName, Goal],
+    ) -> Settings:
+        if changes:
+            stored.history.setdefault(when, {}).update(changes)
+        stored.revision += 1
+        connection.execute(
+            "UPDATE settings SET data = ? WHERE singleton = 1", (stored.model_dump_json(),)
+        )
+        return stored.at(when)
+
+    def update_settings(self, data: SettingsUpdate) -> Settings:
         with self.connection(write=True) as connection:
-            previous = self._settings(connection)
-            check_revision(previous.revision, data.revision, "Settings")
-            updated = data.model_copy(update={"revision": previous.revision + 1})
-            connection.execute(
-                "UPDATE settings SET data = ? WHERE singleton = 1", (updated.model_dump_json(),)
+            stored = self._settings(connection)
+            check_revision(stored.revision, data.revision, "Settings")
+            current = self._effective(stored, data.effective_from)
+            assert current.effective_from is not None
+            if "timezone" in data.model_fields_set:
+                stored.timezone = data.timezone
+            changes: dict[NutrientName, Goal] = {}
+            for name in NUTRIENT_NAMES:
+                value = getattr(data.goals, name)
+                direction = getattr(current.directions, name)
+                if name in data.directions.model_fields_set:
+                    direction = getattr(data.directions, name)
+                if value != getattr(current.goals, name) or direction != getattr(
+                    current.directions, name
+                ):
+                    changes[name] = Goal(value=value, direction=direction)
+            return self._save_goals(connection, stored, current.effective_from, changes)
+
+    def preview_goals(self, patch: GoalPatch) -> GoalPreview:
+        with self.connection(write=True) as connection:
+            current = self._effective(self._settings(connection), patch.effective_from)
+            assert current.effective_from is not None
+            preview = GoalPreview(
+                preview_id=uuid4(),
+                revision=current.revision,
+                effective_from=current.effective_from,
+                old={
+                    name: Goal(
+                        value=getattr(current.goals, name),
+                        direction=getattr(current.directions, name),
+                    )
+                    for name in patch.changes
+                },
+                new=patch.changes,
             )
-            return updated
+            connection.execute("DELETE FROM goal_previews WHERE created < unixepoch()-86400")
+            connection.execute(
+                "INSERT INTO goal_previews(id,preview) VALUES (?,?)",
+                (str(preview.preview_id), preview.model_dump_json()),
+            )
+            return preview
+
+    def confirm_goals(self, preview_id: UUID) -> Settings:
+        with self.connection(write=True) as connection:
+            row = connection.execute(
+                "SELECT preview,result FROM goal_previews WHERE id=? "
+                "AND created>=unixepoch()-86400",
+                (str(preview_id),),
+            ).fetchone()
+            if row is None:
+                raise DomainError(
+                    "unknown_preview", "Preview missing or expired. Review again.", 404
+                )
+            if row["result"] is not None:
+                return Settings.model_validate_json(row["result"])
+            preview = GoalPreview.model_validate_json(row["preview"])
+            stored = self._settings(connection)
+            check_revision(stored.revision, preview.revision, "Settings")
+            result = self._save_goals(connection, stored, preview.effective_from, preview.new)
+            connection.execute(
+                "UPDATE goal_previews SET result=? WHERE id=?",
+                (result.model_dump_json(), str(preview_id)),
+            )
+            return result
 
     def export(self) -> ExportData:
         with self.connection() as connection:
@@ -485,6 +573,7 @@ class Store:
             connection.execute("DELETE FROM entries")
             connection.execute("DELETE FROM foods")
             connection.execute("DELETE FROM receipts")
+            connection.execute("DELETE FROM goal_previews")
             # In-flight previews/edits from before replacement must become stale.
             for food in data.foods:
                 revision = max(food.revision, food_revisions.get(food.id, 0)) + 1
@@ -509,6 +598,7 @@ class Store:
             connection.execute("DELETE FROM entries")
             connection.execute("DELETE FROM foods")
             connection.execute("DELETE FROM receipts")
+            connection.execute("DELETE FROM goal_previews")
             for data in foods:
                 self._put_food(connection, Food(**data.model_dump(), id=str(uuid4()), revision=1))
             settings = Settings(revision=settings_revision + 1, goals=goals)

@@ -101,6 +101,7 @@ def test_query_key_only_reads_the_summary_whatever_its_scope(client: TestClient)
 
 def test_summary_reports_totals_goals_and_remaining(client: TestClient) -> None:
     settings = client.get("/api/settings").json()
+    settings["effective_from"] = DAY
     settings["goals"] = {"kcal": "2000", "protein": "150"}
     assert client.put("/api/settings", json=settings).status_code == 200
     food = client.post("/api/foods", json=FOOD).json()
@@ -125,3 +126,16 @@ def test_malformed_key_configuration_fails_loudly() -> None:
         with pytest.raises(ValueError):
             load_keys(raw)
     assert load_keys(" , ") == []
+
+
+def test_only_write_key_can_preview_and_confirm_goals(client: TestClient) -> None:
+    patch = {"changes": {"protein": {"value": "1", "direction": "min"}}}
+    for path in ("/api/goals/preview", "/api/goals/confirm"):
+        for key in (READ_KEY, SUMMARY_KEY):
+            assert client.post(path, headers=bearer(key), json=patch).status_code == 403
+    response = client.post("/api/goals/preview", headers=bearer(WRITE_KEY), json=patch)
+    assert response.status_code == 200
+    token = {"preview_id": response.json()["preview_id"]}
+    saved = client.post("/api/goals/confirm", headers=bearer(WRITE_KEY), json=token)
+    assert saved.status_code == 200
+    assert saved.json()["goals"]["protein"] == "1"

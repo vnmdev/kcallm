@@ -1,46 +1,70 @@
 import { useState } from "react";
 import { Pencil } from "lucide-react";
 import { errorMessage, put } from "../api";
-import {
-  nutrientKeys,
-  nutrientLabels,
-  type Nutrients,
-  type Settings,
-} from "../types";
+import { nutrientKeys, nutrientLabels, type Settings } from "../types";
 import { Busy, Modal, Notice } from "./ui";
 
 export function GoalFields({
-  goals,
+  settings,
   disabled,
   onChange,
 }: {
-  goals: Nutrients;
+  settings: Settings;
   disabled: boolean;
-  onChange: (goals: Nutrients) => void;
+  onChange: (settings: Settings) => void;
 }) {
   return (
     <>
       <p className="section-copy">
-        Goals apply to every day. Leave a field blank to remove its goal.
+        Changes start on <strong>{settings.effective_from}</strong>. Select a
+        different diary date to change the start date. Clear a value to remove
+        its goal.
       </p>
       <div className="nutrient-inputs">
         {nutrientKeys.map((key) => (
-          <label key={key}>
-            {nutrientLabels[key]}
-            <div className="unit-input">
-              <input
-                aria-label={`${nutrientLabels[key]} daily target`}
-                inputMode="decimal"
+          <div className="goal-field" key={key}>
+            <label>
+              {nutrientLabels[key]}
+              <div className="unit-input">
+                <input
+                  aria-label={`${nutrientLabels[key]} daily target`}
+                  inputMode="decimal"
+                  disabled={disabled}
+                  value={settings.goals[key] ?? ""}
+                  placeholder="Not set"
+                  onChange={(event) =>
+                    onChange({
+                      ...settings,
+                      goals: {
+                        ...settings.goals,
+                        [key]: event.target.value || null,
+                      },
+                    })
+                  }
+                />
+                <span>{key === "kcal" ? "kcal" : "g"}</span>
+              </div>
+            </label>
+            {settings.directions && (
+              <select
+                aria-label={`${nutrientLabels[key]} goal direction`}
+                value={settings.directions[key]}
                 disabled={disabled}
-                value={goals[key] ?? ""}
-                placeholder="Not set"
                 onChange={(event) =>
-                  onChange({ ...goals, [key]: event.target.value || null })
+                  onChange({
+                    ...settings,
+                    directions: {
+                      ...settings.directions!,
+                      [key]: event.target.value,
+                    },
+                  })
                 }
-              />
-              <span>{key === "kcal" ? "kcal" : "g"}</span>
-            </div>
-          </label>
+              >
+                <option value="min">Minimum</option>
+                <option value="max">Maximum</option>
+              </select>
+            )}
+          </div>
         ))}
       </div>
     </>
@@ -99,9 +123,9 @@ export function DailyGoals({
             }}
           >
             <GoalFields
-              goals={draft.goals}
+              settings={draft}
               disabled={saving}
-              onChange={(goals) => setDraft({ ...draft, goals })}
+              onChange={setDraft}
             />
             {error && <Notice>{error}</Notice>}
             <div className="modal-actions">

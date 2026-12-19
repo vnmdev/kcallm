@@ -29,11 +29,15 @@ from .models import (
     Food,
     FoodInput,
     FoodUpdate,
+    GoalConfirmation,
+    GoalPatch,
+    GoalPreview,
     Preview,
     PreviewRequest,
     RestorePreviewRequest,
     RestoreRequest,
     Settings,
+    SettingsUpdate,
     Summary,
 )
 from .storage import DomainError, Store
@@ -243,7 +247,9 @@ def create_app(data_dir: Path | None = None, include_ai: bool = True) -> FastAPI
             date=result.date,
             entries=len(result.entries),
             totals=result.totals,
-            goals=current.goals,
+            goals=result.goals,
+            directions=result.directions,
+            progress=result.progress,
             remaining=result.remaining,
             incomplete=result.incomplete,
         )
@@ -267,11 +273,19 @@ def create_app(data_dir: Path | None = None, include_ai: bool = True) -> FastAPI
         return Response(status_code=204)
 
     @application.get("/api/settings", response_model=Settings)
-    def settings() -> Settings:
-        return store.settings()
+    def settings(day: Annotated[date | None, Query(alias="date")] = None) -> Settings:
+        return store.settings(day)
+
+    @application.post("/api/goals/preview")
+    def preview_goals(data: GoalPatch) -> GoalPreview:
+        return store.preview_goals(data)
+
+    @application.post("/api/goals/confirm")
+    def confirm_goals(data: GoalConfirmation) -> Settings:
+        return store.confirm_goals(data.preview_id)
 
     @application.put("/api/settings", response_model=Settings)
-    def update_settings(data: Settings) -> Settings:
+    def update_settings(data: SettingsUpdate) -> Settings:
         return store.update_settings(data)
 
     @application.get("/api/export", response_model=ExportData)

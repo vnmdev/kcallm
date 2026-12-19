@@ -85,14 +85,29 @@ export type Entry = {
   nutrients: Nutrients;
   created_at: string;
 };
+type Directions = Record<NutrientKey, "min" | "max">;
+export type Progress = {
+  status: "short_by" | "met" | "remaining" | "over_by" | "unknown";
+  amount: string | null;
+  incomplete: boolean;
+};
 export type Day = {
+  goals?: Nutrients;
+  directions?: Directions;
+  progress?: Partial<Record<NutrientKey, Progress>>;
   date: string;
   entries: Entry[];
   totals: Nutrients;
   incomplete: string[];
   remaining?: Nutrients;
 };
-export type Settings = { revision: number; timezone: string; goals: Nutrients };
+export type Settings = {
+  revision: number;
+  timezone: string;
+  goals: Nutrients;
+  directions?: Directions;
+  effective_from?: string;
+};
 export type Provider = "chatgpt" | "llama" | "openrouter";
 /** Display order and names: OpenRouter first, your own endpoint last (an advanced option). */
 export const providerLabels: Record<Provider, string> = {
@@ -186,17 +201,6 @@ export function numberText(value: string | null | undefined): string {
   const numeric = Number(value);
   return Number.isFinite(numeric)
     ? new Intl.NumberFormat("en-GB", { maximumFractionDigits: 2 }).format(
-        numeric,
-      )
-    : value;
-}
-
-// Display rounding for the headline totals only; the exact value stays in the title tooltip.
-export function wholeNumberText(value: string | null | undefined): string {
-  if (value == null || value === "") return "—";
-  const numeric = Number(value);
-  return Number.isFinite(numeric)
-    ? new Intl.NumberFormat("en-GB", { maximumFractionDigits: 0 }).format(
         numeric,
       )
     : value;

@@ -3634,3 +3634,13 @@ svg {
     margin-left: 0;
   }
 }
+
+.goal-field { min-width: 0; }
+.goal-field select {
+  margin-top: 6px;
+  min-height: 36px;
+  font-size: 12px;
+  padding: 5px;
+  width: 100%;
+}
+.metric-card { min-width: 0; overflow-wrap: anywhere; }

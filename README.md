@@ -22,6 +22,30 @@ Manual logging works without any AI provider.
 - **Drafts survive failures:** unfinished entries, including photos, persist in the browser until you confirm or cancel.
 - **Backup and restore:** a full JSON export, validated before any restore replaces data.
 
+## Daily goals
+
+Choose a diary date and select **Edit daily goals**. Each changed goal starts on that date and continues until its next change. Earlier days retain their goals. Existing installations use the last saved goals as the baseline because older versions kept no goal history.
+
+Protein, fibre and fat default to minimums. Calories, carbohydrates, saturates, sugars and salt default to maximums. Each direction is editable. A missing nutrient on one food makes the known total a lower bound. If every entry lacks a value, intake stays unknown and the goal remains visible.
+
+### MCP and API
+
+Run `uv run mcp_server/kcallm_mcp.py` through a stdio MCP client with a write key configured on the server. The AWS web app serves the API. Clients that only accept remote MCP connections need a separately hosted authenticated MCP server.
+
+Call `set_goals` or send `POST /api/goals/preview` using values from the user's plan. Replace the placeholders below. Omit unchanged nutrients, use `null` to clear a target and omit the date for today in the diary timezone.
+
+```json
+{
+  "effective_from": "<YYYY-MM-DD>",
+  "changes": {
+    "fibre": {"value": "<grams from plan>", "direction": "min"},
+    "salt": {"value": "<grams from plan>", "direction": "max"}
+  }
+}
+```
+
+Show the date, old and new values and directions. After explicit approval, call `confirm_goals` or `POST /api/goals/confirm` with only `{"preview_id":"<returned UUID>"}`. Retrying within 24 hours returns the original result. On HTTP 409, preview again and get fresh approval. Read the selected day's `progress` with `get_day`, `GET /api/diary?date=<YYYY-MM-DD>` or `GET /api/summary?date=<YYYY-MM-DD>`. The signed `remaining` field is target minus known intake. Use `progress` to distinguish a minimum met from a maximum exceeded.
+
 ## Stack
 
 | Layer | Technology |
@@ -59,6 +83,7 @@ Providers receive the text or photo plus a compact list of catalogue names and u
 
 ```sh
 uv run pytest -q
+uv run --with 'mcp>=2.3,<3' python mcp_server/test_goals.py
 uv run ruff check backend scripts
 uv run mypy
 npm --prefix frontend run build
