@@ -717,11 +717,51 @@ def test_dated_goals_and_preview_confirmation(client: TestClient) -> None:
     )
 
 
-def test_legacy_baseline_and_partial_min_max(client: TestClient) -> None:
+def test_undated_goals_start_at_rollout_and_migrate_once(
+    client: TestClient, tmp_path: Path
+) -> None:
+    legacy = {
+        "revision": 7,
+        "goals": {"kcal": "111", "fat": "2", "salt": "0.4"},
+        "history": {
+            "2026-12-17": {"fat": {"value": "1", "direction": "max"}},
+            "2026-12-19": {"salt": {"value": None, "direction": "max"}},
+            "2026-12-22": {"kcal": {"value": "123", "direction": "max"}},
+        },
+    }
+    with sqlite3.connect(tmp_path / "kcallm.sqlite3") as db:
+        db.execute("UPDATE settings SET data=?", (json.dumps(legacy),))
+    for _ in range(2):
+        restarted = TestClient(create_app(tmp_path, include_ai=False))
+        past = restarted.get("/api/diary?date=2026-12-17").json()
+        assert past["goals"]["kcal"] is None
+        assert past["remaining"]["kcal"] is None
+        assert "kcal" not in past["progress"]
+        assert past["goals"]["fat"] == "1"
+        assert restarted.get("/api/summary?date=2026-12-18").json()["goals"]["kcal"] is None
+        start = restarted.get("/api/settings?date=2026-12-19").json()
+        assert start["revision"] == 8
+        assert start["goals"]["kcal"] == "111"
+        assert start["goals"]["fat"] == "2"
+        assert start["goals"]["salt"] is None
+        assert restarted.get("/api/settings?date=2026-12-22").json()["goals"]["kcal"] == "123"
+        assert restarted.put("/api/settings", json={**start, "revision": 7}).status_code == 409
+
+
+def test_legacy_backup_has_no_goals_before_rollout(client: TestClient) -> None:
+    backup = client.get("/api/export").json()
+    backup["settings"] = {"revision": 1, "goals": {"kcal": "101"}}
+    assert client.post("/api/restore", json={"replace": True, "data": backup}).status_code == 200
+    assert client.get("/api/settings?date=2026-12-17").json()["goals"]["kcal"] is None
+    assert client.get("/api/settings?date=2026-12-19").json()["goals"]["kcal"] == "101"
+
+
+def test_dated_baseline_and_partial_min_max(client: TestClient) -> None:
     backup = client.get("/api/export").json()
     backup["settings"] = {
         "revision": 1,
         "timezone": "Europe/London",
+        "effective_from": DAY,
         "goals": {"fat": "3", "salt": "0.4", "fibre": "4"},
     }
     assert client.post("/api/restore", json={"replace": True, "data": backup}).status_code == 200

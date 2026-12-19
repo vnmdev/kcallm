@@ -103,6 +103,15 @@ class Store:
                 "INSERT OR IGNORE INTO settings(singleton, data) VALUES (1, ?)",
                 (Settings().model_dump_json(),),
             )
+        # executescript ends the schema transaction. Lock the migration separately
+        # so concurrent starts cannot overwrite an edit or advance revision twice.
+        with self.connection(write=True) as connection:
+            stored = self._settings(connection)
+            if stored.date_legacy_goals():
+                stored.revision += 1
+                connection.execute(
+                    "UPDATE settings SET data = ? WHERE singleton = 1", (stored.model_dump_json(),)
+                )
         self.path.chmod(0o600)
 
     @contextmanager
@@ -584,8 +593,9 @@ class Store:
             for receipt in data.receipts:
                 self._put_receipt(connection, receipt)
             settings = data.settings.model_copy(
-                update={"revision": max(data.settings.revision, settings_revision) + 1}
+                update={"revision": max(data.settings.revision, settings_revision) + 1}, deep=True
             )
+            settings.date_legacy_goals()
             connection.execute(
                 "UPDATE settings SET data = ? WHERE singleton = 1", (settings.model_dump_json(),)
             )
@@ -601,7 +611,9 @@ class Store:
             connection.execute("DELETE FROM goal_previews")
             for data in foods:
                 self._put_food(connection, Food(**data.model_dump(), id=str(uuid4()), revision=1))
-            settings = Settings(revision=settings_revision + 1, goals=goals)
+            settings = StoredSettings(revision=settings_revision + 1, goals=goals)
+            settings.effective_from = datetime.now(ZoneInfo(settings.timezone)).date()
+            settings.date_legacy_goals()
             connection.execute(
                 "UPDATE settings SET data = ? WHERE singleton = 1", (settings.model_dump_json(),)
             )

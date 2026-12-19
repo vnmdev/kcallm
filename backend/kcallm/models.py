@@ -321,8 +321,22 @@ class SettingsUpdate(Settings):
 
 
 class StoredSettings(Settings):
-    # Pre-history settings form the baseline. Each date changes only the named nutrients.
+    # Each date changes only the named nutrients.
     history: dict[date, dict[NutrientName, Goal]] = Field(default_factory=dict)
+
+    def date_legacy_goals(self) -> bool:
+        """Anchor undated targets to the first release with goal history."""
+        if self.goals == Nutrients():
+            return False
+        start = self.effective_from or date(2026, 12, 19)
+        changes = self.history.setdefault(start, {})
+        for key in NUTRIENT_NAMES:
+            value = getattr(self.goals, key)
+            if value is not None and key not in changes:
+                changes[key] = Goal(value=value, direction=getattr(self.directions, key))
+        self.goals = Nutrients()
+        self.effective_from = None
+        return True
 
     def at(self, when: date) -> Settings:
         goals = self.goals.model_copy()

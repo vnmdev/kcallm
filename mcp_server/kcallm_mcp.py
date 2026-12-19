@@ -150,9 +150,26 @@ async def find_foods(query: str = "") -> dict[str, Any]:
     return {"matches": matches, "note": note}
 
 
+def goal_progress(day: dict[str, Any]) -> dict[str, Any]:
+    """Pair each verdict with its direction and the backend's unsigned margin."""
+    labels = {"short_by": "short", "over_by": "over"}
+    progress = {}
+    for key, item in day["progress"].items():
+        gap = day["remaining"][key]
+        progress[key] = {
+            "direction": day["directions"][key],
+            "status": labels.get(item["status"], item["status"]),
+            "by": gap.removeprefix("-") if gap is not None else None,
+            "incomplete": item["incomplete"],
+        }
+    return progress
+
+
 @server.tool(annotations=ToolAnnotations(read_only_hint=True))
 async def get_day(date: str | None = None) -> dict[str, Any]:
-    """The diary for one day: entries, totals, goals remaining and incomplete nutrients."""
+    """Read the diary and per-goal progress. Use status and by for the verdict.
+    A minimum is met or short. A maximum has remaining room or is over.
+    Unknown intake has no margin. Incomplete totals are lower bounds."""
     day = await api("GET", "/diary", params={"date": check_date(date)})
     return {
         "date": day["date"],
@@ -170,7 +187,7 @@ async def get_day(date: str | None = None) -> dict[str, Any]:
         "totals": day["totals"],
         "goals": day["goals"],
         "directions": day["directions"],
-        "progress": day["progress"],
+        "progress": goal_progress(day),
         "remaining": day["remaining"],
         "incomplete": day["incomplete"],
     }
@@ -252,7 +269,7 @@ async def confirm_log(preview_id: str) -> dict[str, Any]:
         "totals": day["totals"],
         "goals": day["goals"],
         "directions": day["directions"],
-        "progress": day["progress"],
+        "progress": goal_progress(day),
         "remaining": day["remaining"],
         "incomplete": day["incomplete"],
         "undo": "undo_log with this batch reverses the whole batch.",

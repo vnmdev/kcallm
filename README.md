@@ -24,11 +24,15 @@ Manual logging works without any AI provider.
 
 ## Daily goals
 
-Choose a diary date and select **Edit daily goals**. Each changed goal starts on that date and continues until its next change. Earlier days retain their goals. Existing installations use the last saved goals as the baseline because older versions kept no goal history.
+Choose a diary date and select **Edit daily goals**. Each changed goal starts on that date and continues until its next change. Earlier days retain their goals. Undated goals from older versions start on 19 December 2026, when goal history launched. Earlier dates show no goal unless an explicit dated record exists. Dated edits take precedence on the same day.
 
 Protein, fibre and fat default to minimums. Calories, carbohydrates, saturates, sugars and salt default to maximums. Each direction is editable. A missing nutrient on one food makes the known total a lower bound. If every entry lacks a value, intake stays unknown and the goal remains visible.
 
 ### MCP and API
+
+After updating the server script, reconnect the client to start a fresh MCP process. Tool discovery should include both `set_goals` and `confirm_goals`. Updating the web app leaves existing local processes running.
+
+In `get_day` and `confirm_log`, each active goal in `progress` has a direction, status, unsigned decimal margin (`by`) and incomplete flag. For minimums, `met` includes the surplus and `short` gives the deficit. For maximums, `remaining` gives the available margin and `over` the excess. Unknown intake has status `unknown` and a null margin. For incomplete intake, a surplus or excess is a lower bound and a deficit or available margin is an upper bound.
 
 Run `uv run mcp_server/kcallm_mcp.py` through a stdio MCP client with a write key configured on the server. The AWS web app serves the API. Clients that only accept remote MCP connections need a separately hosted authenticated MCP server.
 
